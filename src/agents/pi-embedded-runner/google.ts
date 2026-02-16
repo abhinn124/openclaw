@@ -25,6 +25,9 @@ import { resolveTranscriptPolicy } from "../transcript-policy.js";
 import { log } from "./logger.js";
 import { describeUnknownError } from "./utils.js";
 
+/** Synthetic model name used by transcript-mirror entries (see config/sessions/transcript.ts). */
+const DELIVERY_MIRROR_MODEL = "delivery-mirror";
+
 const GOOGLE_TURN_ORDERING_CUSTOM_TYPE = "google-turn-ordering-bootstrap";
 const GOOGLE_SCHEMA_UNSUPPORTED_KEYWORDS = new Set([
   "patternProperties",
@@ -407,6 +410,33 @@ export function applyGoogleTurnOrderingFix(params: {
   return { messages: sanitized, didPrepend };
 }
 
+/**
+ * Remove synthetic delivery-mirror messages from session history.
+ *
+ * These are zero-cost transcript entries injected by appendAssistantMessageToSessionTranscript()
+ * to record outbound messages. They carry `model: "delivery-mirror"` and must not be sent to any
+ * LLM API because they disrupt message ordering — in particular, they break the OpenAI Responses
+ * API reasoning→function_call→function_call_output pairing when injected between a toolUse
+ * assistant turn and its toolResult.
+ */
+export function stripDeliveryMirrorMessages(messages: AgentMessage[]): AgentMessage[] {
+  let touched = false;
+  const out: AgentMessage[] = [];
+  for (const msg of messages) {
+    if (
+      msg &&
+      typeof msg === "object" &&
+      msg.role === "assistant" &&
+      (msg as { model?: unknown }).model === DELIVERY_MIRROR_MODEL
+    ) {
+      touched = true;
+      continue;
+    }
+    out.push(msg);
+  }
+  return touched ? out : messages;
+}
+
 export async function sanitizeSessionHistory(params: {
   messages: AgentMessage[];
   modelApi?: string | null;
@@ -424,7 +454,10 @@ export async function sanitizeSessionHistory(params: {
       provider: params.provider,
       modelId: params.modelId,
     });
-  const withInterSessionMarkers = annotateInterSessionUserMessages(params.messages);
+  // Strip synthetic delivery-mirror messages before any other processing.
+  // These are transcript-only entries that must never reach the LLM API.
+  const withoutMirrors = stripDeliveryMirrorMessages(params.messages);
+  const withInterSessionMarkers = annotateInterSessionUserMessages(withoutMirrors);
   const sanitizedImages = await sanitizeSessionMessagesImages(
     withInterSessionMarkers,
     "session:history",
@@ -457,10 +490,13 @@ export async function sanitizeSessionHistory(params: {
         modelId: params.modelId,
       })
     : false;
-  const sanitizedOpenAI =
-    isOpenAIResponsesApi && modelChanged
-      ? downgradeOpenAIReasoningBlocks(sanitizedToolResults)
-      : sanitizedToolResults;
+  // Always run downgradeOpenAIReasoningBlocks for OpenAI Responses API sessions,
+  // not just on model change. Orphaned reasoning blocks can appear when a stream
+  // is interrupted (timeout, error) after a reasoning block is emitted but before
+  // the paired text/function_call — this happens without any model change.
+  const sanitizedOpenAI = isOpenAIResponsesApi
+    ? downgradeOpenAIReasoningBlocks(sanitizedToolResults)
+    : sanitizedToolResults;
 
   if (hasSnapshot && (!priorSnapshot || modelChanged)) {
     appendModelSnapshot(params.sessionManager, {

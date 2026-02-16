@@ -220,7 +220,7 @@ describe("sanitizeSessionHistory", () => {
     expect(result.map((msg) => msg.role)).toEqual(["user"]);
   });
 
-  it("does not downgrade openai reasoning when the model has not changed", async () => {
+  it("downgrades orphaned openai reasoning even when the model has not changed", async () => {
     const sessionEntries = [
       makeModelSnapshotEntry({
         provider: "openai",
@@ -229,6 +229,8 @@ describe("sanitizeSessionHistory", () => {
       }),
     ];
     const sessionManager = makeInMemorySessionManager(sessionEntries);
+    // makeReasoningAssistantMessages creates an assistant with only a thinking
+    // block (no following text/toolCall) — an orphaned reasoning block.
     const messages = makeReasoningAssistantMessages({ thinkingSignature: "json" });
 
     const result = await sanitizeSessionHistory({
@@ -240,7 +242,9 @@ describe("sanitizeSessionHistory", () => {
       sessionId: "test-session",
     });
 
-    expect(result).toEqual(messages);
+    // Orphaned reasoning blocks should be stripped regardless of model change,
+    // since they cause 400 errors on the OpenAI Responses API.
+    expect(result).toEqual([]);
   });
 
   it("downgrades openai reasoning only when the model changes", async () => {
