@@ -490,10 +490,13 @@ export async function sanitizeSessionHistory(params: {
         modelId: params.modelId,
       })
     : false;
-  const sanitizedOpenAI =
-    isOpenAIResponsesApi && modelChanged
-      ? downgradeOpenAIReasoningBlocks(sanitizedToolResults)
-      : sanitizedToolResults;
+  // Always run downgradeOpenAIReasoningBlocks for OpenAI Responses API sessions,
+  // not just on model change. Orphaned reasoning blocks can appear when a stream
+  // is interrupted (timeout, error) after a reasoning block is emitted but before
+  // the paired text/function_call — this happens without any model change.
+  const sanitizedOpenAI = isOpenAIResponsesApi
+    ? downgradeOpenAIReasoningBlocks(sanitizedToolResults)
+    : sanitizedToolResults;
 
   if (hasSnapshot && (!priorSnapshot || modelChanged)) {
     appendModelSnapshot(params.sessionManager, {
